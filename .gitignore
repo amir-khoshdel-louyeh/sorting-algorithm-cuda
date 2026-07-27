@@ -1,0 +1,61 @@
+# Executables and Binaries
+sort_app
+sort_app.exe
+*.exe
+*.out
+*.app
+*.bin
+
+# Compiled Object Files
+*.o
+*.obj
+
+# CUDA Intermediate & Compilation Files
+*.i
+*.ii
+*.cubin
+*.ptx
+*.fatbin
+*.hash
+
+# Dynamic & Static Libraries
+*.a
+*.lib
+*.so
+*.so.*
+*.dylib
+*.dll
+
+# Visual Studio / MSVC Build Outputs & IDE Metadata
+.vs/
+x64/
+x86/
+Debug/
+Release/
+*.pdb
+*.ilk
+*.idb
+*.exp
+*.suo
+*.user
+*.vcxproj.user
+
+# CMake Build Directory & Metadata
+build/
+CMakeCache.txt
+CMakeFiles/
+Makefile
+cmake_install.cmake
+cmake-build-*/
+
+# Editor & IDE Files
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS Generated Files
+.DS_Store
+Thumbs.db
+desktop.ini
