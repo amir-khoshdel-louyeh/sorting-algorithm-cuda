@@ -88,6 +88,8 @@ CPU Engine                      GPU Engine
 
 ### Performance Crossover Visualization
 
+![Performance Crossover Chart](assets/benchmark_chart.png)
+
 ```text
 Execution Time
      ^
@@ -205,9 +207,16 @@ Through this project, I improved my understanding of:
 
 ```text
 sorting-algorithm-cuda/
-├── sorting_algorithm.cu   # Main source file containing CPU & GPU sort benchmarks
+├── .gitignore             # Git ignore configuration
+├── CMakeLists.txt         # Cross-platform CMake build configuration
 ├── README.md              # Project documentation and performance guide
-└── .git/                  # Git version control metadata
+├── requirements.txt       # Python dependencies for plotting and analysis
+├── src/
+│   └── sorting_algorithm.cu # CUDA C++ source file (CPU vs GPU sort benchmark)
+├── scripts/
+│   └── plot_results.py      # Python script to run sweep benchmarks & generate charts
+└── assets/
+    └── benchmark_chart.png  # Generated performance comparison chart
 ```
 
 ---
@@ -222,6 +231,7 @@ Ensure you have the following installed on your host machine:
 - **CUDA Toolkit** (v11.0 or higher)
 - **NVCC Compiler**
 - **C++17 Compatible Host Compiler** (GCC, Clang, or MSVC)
+- **CMake** (v3.18 or higher, optional for CMake build)
 
 ### Installation & Setup
 
@@ -232,13 +242,28 @@ Ensure you have the following installed on your host machine:
    ```
 
 2. **Compile Application:**
+
+   *Option A: Direct NVCC compilation*
    ```bash
-   nvcc sorting_algorithm.cu -o sort_app -O3
+   nvcc src/sorting_algorithm.cu -o sort_app -O3
+   ```
+
+   *Option B: CMake build*
+   ```bash
+   mkdir build && cd build
+   cmake ..
+   cmake --build . --config Release
    ```
 
 3. **Run Benchmark:**
    ```bash
-   ./sort_app
+   ./sort_app 1000000
+   ```
+
+4. **Generate Benchmark Charts (Optional):**
+   ```bash
+   pip install -r requirements.txt
+   python scripts/plot_results.py
    ```
 
 ---
