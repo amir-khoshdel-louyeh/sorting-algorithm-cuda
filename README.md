@@ -43,6 +43,12 @@ Measured with `python scripts/plot_results.py` (RTX 5070 Laptop, CUDA 13.5, 3-ru
 
 All nine sizes reported `PASSED` — the sorted outputs were identical. The raw table is committed as [`assets/benchmark_results.csv`](assets/benchmark_results.csv), and the chart's crossover annotation is computed from the data rather than hard-coded.
 
+![Runtime comparison](assets/benchmark-runtime.png)
+
+![Speed-up curve](assets/benchmark-speedup.png)
+
+The runtime chart includes both transfer directions; the speed-up curve crosses 1× at the measured ~10k crossover.
+
 **Why the first version of this benchmark was wrong:** timing began before the first CUDA allocation, so each process paid ~150 ms of context/JIT initialization inside the "GPU sort" measurement. That made the GPU look uniformly slower and produced a fictitious ~200k crossover. Warming the context first is the difference between measuring CUDA and measuring CUDA's start-up.
 
 ## Method
