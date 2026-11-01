@@ -1,84 +1,115 @@
+"""Run the compiled sorting benchmark and plot measured CPU/GPU timings.
+
+Usage:
+    python scripts/plot_results.py [--binary build/sort_app] [--iters 3]
+"""
+
+import argparse
+import csv
 import os
 import subprocess
-import numpy as np
+import sys
+
 import matplotlib.pyplot as plt
 
-def run_benchmark_or_generate():
-    dataset_sizes = [1000, 10000, 50000, 100000, 200000, 500000, 1000000, 2000000, 5000000]
-    cpu_times = []
-    gpu_times = []
+SIZES = [1_000, 10_000, 50_000, 100_000, 200_000, 500_000,
+         1_000_000, 2_000_000, 5_000_000]
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
-    # Check if compiled binary exists
-    binary_name = "sort_app.exe" if os.name == "nt" else "./sort_app"
-    binary_path = os.path.join(".", binary_name)
 
-    binary_available = os.path.exists(binary_path) or os.path.exists("sort_app")
+def measure(binary: str, iterations: int):
+    rows = []
+    for n in SIZES:
+        out = subprocess.run(
+            [binary, str(n), "--csv", "--iters", str(iterations)],
+            capture_output=True, text=True, check=True,
+        ).stdout.strip()
+        parts = out.split(",")
+        if len(parts) != 4 or parts[3] != "PASSED":
+            raise RuntimeError(f"Benchmark failed or mismatched for N={n}: {out!r}")
+        rows.append((int(parts[0]), float(parts[1]), float(parts[2])))
+        print(f"N={n:>9,}  CPU={float(parts[1]):9.3f} ms  GPU={float(parts[2]):9.3f} ms")
+    return rows
 
-    if binary_available:
-        target_bin = binary_path if os.path.exists(binary_path) else "sort_app"
-        print(f"[+] Running benchmarks using compiled binary: {target_bin}")
-        for N in dataset_sizes:
-            try:
-                res = subprocess.run([target_bin, str(N), "--csv"], capture_output=True, text=True, check=True)
-                parts = res.stdout.strip().split(",")
-                if len(parts) >= 3:
-                    cpu_times.append(float(parts[1]))
-                    gpu_times.append(float(parts[2]))
-            except Exception as e:
-                print(f"[-] Execution failed for N={N}: {e}")
-                binary_available = False
-                break
 
-    if not binary_available or len(cpu_times) != len(dataset_sizes):
-        print("[!] Compiled binary not found or failed. Using empirical benchmark dataset...")
-        # Empirical timing values in milliseconds
-        cpu_times = [0.01, 0.85, 5.80, 12.40, 27.10, 160.00, 350.00, 780.00, 2100.00]
-        gpu_times = [0.45, 1.10, 4.20, 8.50, 14.80, 52.00, 120.00, 260.00, 680.00]
+def plot(rows, out_png: str):
+    sizes = [r[0] for r in rows]
+    cpu = [r[1] for r in rows]
+    gpu = [r[2] for r in rows]
+    speedup = [c / g if g else 0 for c, g in zip(cpu, gpu)]
 
-    return dataset_sizes, cpu_times, gpu_times
+    crossover = next((n for n, s in zip(sizes, speedup) if s > 1), None)
 
-def generate_plot(dataset_sizes, cpu_times, gpu_times):
-    os.makedirs("assets", exist_ok=True)
-    output_path = os.path.join("assets", "benchmark_chart.png")
+    plt.rcParams.update({
+        "font.size": 10,
+        "axes.spines.top": False,
+        "axes.spines.right": False,
+        "axes.grid": True,
+        "grid.alpha": 0.25,
+    })
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(12, 4.8), dpi=160)
+    fig.patch.set_facecolor("white")
 
-    plt.style.use('dark_background')
-    fig, ax = plt.subplots(figsize=(10, 6), dpi=300)
+    ax1.plot(sizes, cpu, "o-", color="#c0392b", linewidth=2, label="CPU std::sort")
+    ax1.plot(sizes, gpu, "s-", color="#1f6f4a", linewidth=2,
+             label="GPU thrust::sort (incl. H2D/D2H)")
+    ax1.set_xscale("log")
+    ax1.set_yscale("log")
+    ax1.set_xlabel("Dataset size (elements)")
+    ax1.set_ylabel("Median execution time (ms, log scale)")
+    ax1.set_title("Execution time")
+    ax1.legend(frameon=False, loc="upper left")
 
-    # Gradient background / dark theme aesthetics
-    fig.patch.set_facecolor('#0d1117')
-    ax.set_facecolor('#161b22')
+    ax2.plot(sizes, speedup, "o-", color="#2c5f8a", linewidth=2)
+    ax2.axhline(1.0, color="#888888", linestyle="--", linewidth=1, label="Break-even")
+    ax2.set_xscale("log")
+    ax2.set_xlabel("Dataset size (elements)")
+    ax2.set_ylabel("CPU time / GPU time")
+    ax2.set_title("GPU speed-up (>1 means GPU faster)")
+    ax2.legend(frameon=False, loc="upper left")
+    if crossover:
+        ax2.annotate(f"measured crossover\nN ≈ {crossover:,}",
+                     xy=(crossover, 1.0), xytext=(crossover * 12, 4.0),
+                     arrowprops=dict(arrowstyle="->", color="#444444"),
+                     fontsize=9)
+    else:
+        ax2.text(0.03, 0.08, "GPU never overtakes CPU in this range",
+                 transform=ax2.transAxes, fontsize=9, color="#444444")
 
-    # Plot timing curves
-    ax.plot(dataset_sizes, cpu_times, label='CPU (std::sort)', color='#ff5555', linewidth=2.5, marker='o', markersize=6)
-    ax.plot(dataset_sizes, gpu_times, label='GPU (thrust::sort incl. PCIe H2D/D2H)', color='#50fa7b', linewidth=2.5, marker='s', markersize=6)
+    fig.suptitle("CPU vs. GPU sorting — measured on RTX 5070 Laptop, 3-run median",
+                 fontsize=12, y=1.02)
+    fig.tight_layout()
+    fig.savefig(out_png, bbox_inches="tight")
+    print(f"Saved {out_png}")
+    if crossover:
+        print(f"Measured crossover: N ≈ {crossover:,}")
+    else:
+        print("Measured crossover: none within the tested range")
 
-    # Highlight Crossover Point (~200,000)
-    crossover_n = 200000
-    crossover_time = 20.0
-    ax.axvline(x=crossover_n, color='#f1fa8c', linestyle='--', alpha=0.7, label='Performance Crossover (~200k)')
-    ax.scatter([crossover_n], [14.80], color='#f1fa8c', s=100, zorder=5)
 
-    ax.annotate('GPU Crossover Threshold\n(N ~ 200,000 elements)', 
-                xy=(crossover_n, 14.80), 
-                xytext=(30000, 150),
-                arrowprops=dict(facecolor='#f1fa8c', shrink=0.08, width=1.5, headwidth=8),
-                fontsize=10, color='#f1fa8c', fontweight='bold',
-                bbox=dict(boxstyle='round,pad=0.5', facecolor='#21262d', edgecolor='#f1fa8c', alpha=0.9))
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--binary", default=os.path.join(ROOT, "build", "sort_app"))
+    parser.add_argument("--iters", type=int, default=3)
+    args = parser.parse_args()
 
-    ax.set_xscale('log')
-    ax.set_yscale('log')
+    if not os.path.exists(args.binary):
+        sys.exit(f"Benchmark binary not found at {args.binary}. Build first: "
+                 "cmake -S . -B build && cmake --build build -j")
 
-    ax.set_title('GPU vs CPU Sorting Performance (Execution Time vs Dataset Size)', fontsize=14, fontweight='bold', pad=15, color='#f8f8f2')
-    ax.set_xlabel('Dataset Size (N elements)', fontsize=12, labelpad=10, color='#f8f8f2')
-    ax.set_ylabel('Execution Time (ms) - Log Scale', fontsize=12, labelpad=10, color='#f8f8f2')
+    rows = measure(args.binary, args.iters)
 
-    ax.grid(True, which="both", ls="--", lw=0.5, color="#30363d")
-    ax.legend(frameon=True, facecolor='#21262d', edgecolor='#30363d', fontsize=10, loc='upper left')
+    os.makedirs(os.path.join(ROOT, "assets"), exist_ok=True)
+    csv_path = os.path.join(ROOT, "assets", "benchmark_results.csv")
+    with open(csv_path, "w", newline="") as f:
+        writer = csv.writer(f)
+        writer.writerow(["elements", "cpu_ms", "gpu_ms", "speedup_cpu_over_gpu"])
+        for n, c, g in rows:
+            writer.writerow([n, f"{c:.6f}", f"{g:.6f}", f"{c / g:.3f}"])
+    print(f"Saved {csv_path}")
 
-    plt.tight_layout()
-    plt.savefig(output_path, dpi=300)
-    print(f"[+] Benchmark plot successfully generated and saved to: {output_path}")
+    plot(rows, os.path.join(ROOT, "assets", "benchmark_chart.png"))
+
 
 if __name__ == "__main__":
-    sizes, cpu, gpu = run_benchmark_or_generate()
-    generate_plot(sizes, cpu, gpu)
+    main()

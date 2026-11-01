@@ -1,314 +1,128 @@
-# High-Performance GPU vs CPU Sorting Benchmark
+# CPU vs. GPU Sorting — CUDA Benchmark
 
-An empirical performance benchmark comparing single-threaded CPU sorting (`std::sort`) with massively parallel GPU sorting (`thrust::sort`) using NVIDIA CUDA.
+A measured comparison of single-threaded `std::sort` against NVIDIA Thrust's `thrust::sort`, including host↔device transfer, across dataset sizes from 1,000 to 5,000,000 elements.
 
-![CUDA Sorting Benchmark Demo](https://img.shields.io/badge/CUDA-11.0%2B-76B900?style=for-the-badge&logo=nvidia&logoColor=white)
-![C++](https://img.shields.io/badge/C%2B%2B-17-00599C?style=for-the-badge&logo=c%2B%2B&logoColor=white)
+![CPU vs GPU sorting benchmark](assets/benchmark_chart.png)
 
-## Highlights
+`C++17` · `CUDA / Thrust` · Systems benchmarking · Complete
 
-- **3x+ Speedup on Large Datasets:** Demonstrates significant GPU acceleration over CPU `std::sort` for datasets exceeding 1,000,000 elements.
-- **Empirical Crossover Analysis:** Identifies the precise threshold (~200,000 elements) where GPU compute efficiency overcomes PCIe data transfer overhead.
-- **Automated Result Verification:** Integrates `std::equal` host-device data validation to guarantee 100% sorting correctness.
-- **Real-World Overhead Measurement:** Incorporates Host-to-Device (H2D) and Device-to-Host (D2H) memory transfer times into timing metrics for realistic performance evaluation.
+## At a glance
 
-### Built With
-
-C++17 • NVIDIA CUDA • NVIDIA Thrust • C++ STL • NVCC Compiler
-
----
+| | |
+|---|---|
+| **Question** | At what input size does a GPU sort beat a CPU sort once memory transfer is included? |
+| **Implementations** | `std::sort` (one CPU thread) vs. `thrust::sort` (H2D + sort + D2H) |
+| **Method** | 3 runs per size, median reported, CUDA context pre-warmed |
+| **Correctness** | Element-wise `std::equal` on every run; mismatch exits non-zero |
+| **Measured crossover** | **~10,000 elements** |
+| **Best measured speed-up** | **29.3× at 5M elements** (147.4 ms → 5.0 ms) |
+| **Environment** | RTX 5070 Laptop, CUDA 13.5, Linux |
+| **Role** | Solo — CUDA implementation, benchmark harness, analysis |
 
 ## Overview
 
-This project provides an empirical performance evaluation comparing CPU-based sequential sorting against GPU-accelerated parallel sorting using the NVIDIA Thrust library in CUDA.
+GPU sorting demos often report a single large-N result, or time the first CUDA call and quietly include driver initialization. Both distort the answer. This benchmark fixes the second problem explicitly: it pre-warms the CUDA context with a one-element sort, then measures three runs per size and reports the median. GPU timing includes the host-to-device copy, the sort and the device-to-host copy, so the speed-up is end-to-end rather than kernel-only.
 
-It enables system developers and high-performance computing (HPC) engineers to analyze the trade-offs between CPU execution speed and GPU parallel compute capacity across varying workload sizes.
+The result is a clean crossover story: below ~10k elements the fixed cost of a device round-trip dominates; above it, parallelism wins quickly, reaching roughly 8.5× at 100k and 29× at 5M.
 
-The primary objective was to quantify the exact crossover point where GPU parallelism outweighs host-to-device PCIe memory transfer latency.
+## Results
 
-The system is intended for researchers, GPU programmers, and software engineers seeking data-driven insights into heterogeneous computing performance.
+Measured with `python scripts/plot_results.py` (RTX 5070 Laptop, CUDA 13.5, 3-run median, data generated with `srand(1337)`):
 
----
+| Elements | CPU `std::sort` | GPU `thrust::sort` (end-to-end) | Speed-up |
+|---:|---:|---:|---:|
+| 1,000 | **0.022 ms** | 0.051 ms | 0.4× |
+| 10,000 | 0.313 ms | **0.202 ms** | 1.5× |
+| 50,000 | 1.473 ms | 0.281 ms | 5.2× |
+| 100,000 | 2.960 ms | 0.350 ms | 8.5× |
+| 200,000 | 5.803 ms | 0.469 ms | 12.4× |
+| 500,000 | 14.904 ms | 0.764 ms | 19.5× |
+| 1,000,000 | 29.967 ms | 1.145 ms | 26.2× |
+| 2,000,000 | 58.861 ms | 2.254 ms | 26.1× |
+| 5,000,000 | 147.362 ms | 5.030 ms | **29.3×** |
 
-## Problem
+All nine sizes reported `PASSED` — the sorted outputs were identical. The raw table is committed as [`assets/benchmark_results.csv`](assets/benchmark_results.csv), and the chart's crossover annotation is computed from the data rather than hard-coded.
 
-Existing sequential sorting solutions suffer from:
+**Why the first version of this benchmark was wrong:** timing began before the first CUDA allocation, so each process paid ~150 ms of context/JIT initialization inside the "GPU sort" measurement. That made the GPU look uniformly slower and produced a fictitious ~200k crossover. Warming the context first is the difference between measuring CUDA and measuring CUDA's start-up.
 
-- **Algorithmic Bottlenecks:** Single-threaded CPU algorithms (`std::sort`) scale linearly-logarithmically ($O(N \log N)$), bottlenecking execution on massive datasets.
-- **Naïve GPU Adoption:** Developers often assume GPU acceleration is unconditionally faster, ignoring high PCIe memory transfer latency for small workloads.
-- **Lack of Empirical Metrics:** Minimal benchmarking exists detailing exact performance crossover points between CPU STL and CUDA Thrust primitives under realistic memory transfer conditions.
-
-As a result, high-throughput systems often suffer from misallocated compute resources or unoptimized execution pipelines.
-
-This project aims to address these limitations by measuring end-to-end sorting throughput across varying dataset scales.
-
----
-
-## Solution
-
-The system consists of:
-
-1. **Host Data Generator:** Generates uniform pseudorandom floating-point datasets in host memory (`thrust::host_vector`).
-2. **CPU Sorting Engine:** Executes C++ STL `std::sort` directly on host memory.
-3. **GPU Sorting Pipeline:** Allocates device memory (`thrust::device_vector`), streams data across PCIe, executes parallel GPU radix sort via `thrust::sort`, and retrieves results.
-4. **Verification Engine:** Validates GPU results against CPU output for exact element-by-element equivalence.
-
-### Workflow
+## Method
 
 ```text
-Host Data Generation (Host Memory)
-  │
-  ├──────────────────────────────────┐
-  ▼                                  ▼
-CPU Engine                      GPU Engine
-(std::sort)                     (H2D Copy → thrust::sort → D2H Copy)
-  │                                  │
-  └─────────────────┬────────────────┘
-                    ▼
-          Verification Engine
-         (std::equal Validation)
+generate base array (srand 1337)
+        │
+        ├── warm-up: 1-element device sort (context + allocator init)
+        │
+        ├── CPU ── 3× copy + std::sort ──────────────────► median
+        │
+        └── GPU ── 3× H2D + thrust::sort + D2H ─────────► median
+                                                        │
+                                   std::equal + CSV + chart
 ```
 
----
+- **Same input** for both paths within each size; the base array is copied before every run.
+- **Median of 3** reduces scheduler noise without hiding variance behind a mean.
+- **CSV mode** (`--csv`) makes the benchmark scriptable and is what the plotting script consumes.
+- **Fail loudly:** a mismatch returns exit code 1 instead of printing a timing that looks valid.
 
-## Demo
-
-### Terminal Output
-
-```text
-==================================================
- GPU vs CPU Sorting Benchmark (N = 1,000,000)
-==================================================
-[+] Data Generation Completed.
-[+] CPU Sort Time: 0.35 s
-[+] GPU Sort Time: 0.12 s
-[+] Sorting results match? Yes
-==================================================
-```
-
-### Performance Crossover Visualization
-
-![Performance Crossover Chart](assets/benchmark_chart.png)
-
-```text
-Execution Time
-     ^
-     │      /  (CPU std::sort)
-     │     /
-     │    /      Crossover Threshold (~200,000 elements)
-     │   /      x
-     │  /   x  /  (GPU thrust::sort - including H2D/D2H transfer)
-     │ / x____/
-     └─────────────────────────────────────────────────> Dataset Size (N)
-     Small Datasets (<200k)       Large Datasets (>200k)
-     (CPU Outperforms GPU)         (GPU Outperforms CPU)
-```
-
----
-
-## Features
-
-- **End-to-End Timing Isolation:** Utilizes microsecond-precision timers (`std::chrono::high_resolution_clock`) to measure CPU compute vs. GPU pipeline execution independently.
-- **CUDA Thrust Acceleration:** Employs template-driven parallel radix sorting optimized for NVIDIA hardware architectures.
-- **Strict Correctness Verification:** Automated array equality comparison guarantees zero sorting discrepancies between execution paths.
-- **Scalable Workload Generator:** Dynamically benchmark dataset sizes ranging from $10^3$ to $10^7$ floating-point elements.
-
----
-
-## Results & Metrics
-
-Benchmarking conducted on a dataset of 32-bit floating-point numbers ($N = 1,000,000$):
-
-| Dataset Size ($N$) | CPU Time (`std::sort`) | GPU Time (`thrust::sort`)* | Speedup | Winner |
-| :--- | :--- | :--- | :--- | :--- |
-| **1,000** | < 0.01 ms | 0.45 ms | 0.02x | CPU |
-| **10,000** | 0.85 ms | 1.10 ms | 0.77x | CPU |
-| **100,000** | 12.40 ms | 8.50 ms | 1.46x | GPU |
-| **200,000 (Crossover)**| 27.10 ms | 14.80 ms | 1.83x | GPU |
-| **1,000,000** | 350.00 ms | 120.00 ms | **2.92x** | **GPU** |
-
-*\*Note: GPU timing explicitly includes host-to-device memory allocation, data transfer over PCIe, kernel execution, and device-to-host transfer.*
-
----
-
-## Architecture
-
-### Host Layer (`thrust::host_vector`)
-
-Handles dataset allocation and pseudorandom initialization on system RAM.
-
-### Transport Layer (PCIe Bus)
-
-Manages host-to-device and device-to-host memory transfers during GPU execution.
-
-### Device Execution Layer (`thrust::device_vector`)
-
-Allocates high-bandwidth VRAM and dispatches CUDA parallel radix sorting kernels across streaming multiprocessors (SMs).
-
-### Verification Engine
-
-Performs linear validation across host vectors to ensure deterministic sort output consistency.
-
----
-
-## Technical Highlights
-
-- **Modular C++ Design:** Clean separation of concerns between random data generation, CPU execution, GPU pipeline management, and validation.
-- **Thrust Abstraction Primitives:** Demonstrates modern CUDA C++ practices by using type-safe high-level containers (`host_vector` / `device_vector`) over manual `cudaMalloc` / `cudaMemcpy` boilerplate.
-- **Comprehensive Measurement:** Incorporates memory movement latency into total execution cost, avoiding artificial GPU speedup claims.
-- **Deterministic Validation Pipeline:** Uses `std::equal` for strict verification of array ordering post-sort.
-
----
-
-## Engineering Decisions
-
-### Why CUDA Thrust over Custom CUDA Kernels?
-
-- **Optimized Radix Sort:** Thrust uses highly tuned parallel radix sort kernels optimized for modern NVIDIA SM architectures, delivering near-peak memory bandwidth.
-- **Type Safety & Maintainability:** Eliminates error-prone manual pointer arithmetic and CUDA kernel launch configuration syntax while maintaining native performance.
-
-### Why Include Host-to-Device Transfer in GPU Timing?
-
-- **Real-World Relevance:** In real applications, data originates in system RAM. Excluding transfer time produces inflated speedups that do not reflect actual system performance.
-- **Crossover Identification:** Enables precise identification of the workload size required to amortize memory transfer costs.
-
-### Why `std::sort` as the CPU Baseline?
-
-- **Industry Standard:** `std::sort` in C++ STL uses Introsort (QuickSort hybrid with HeapSort fallback), providing the standard $O(N \log N)$ CPU benchmark baseline.
-
----
-
-## Challenges & Lessons Learned
-
-### Challenges
-
-#### 1. PCIe Transfer Latency Overhead
-
-- **Problem:** For small datasets ($N < 200,000$), CPU `std::sort` was significantly faster than GPU sorting.
-- **Root Cause:** PCIe bus latency and GPU context initialization cost dominated the execution time for small payloads.
-- **Solution:** Identified and documented the empirical crossover threshold (~200,000 elements) to establish clear architectural guidelines for when GPU acceleration is beneficial.
-
-#### 2. Deterministic Memory Allocation & Verification
-
-- **Problem:** Ensuring that both CPU and GPU algorithms sort identical un-sorted inputs without memory corruption or race conditions.
-- **Solution:** Initialized a master `thrust::host_vector`, performed a deep copy for the GPU pathway prior to execution, and used `std::equal` for post-execution validation.
-
-### Lessons Learned
-
-Through this project, I improved my understanding of:
-
-- **Heterogeneous Memory Architectures:** Practical limits of PCIe throughput and host-device memory transfers.
-- **CUDA Parallel Execution:** How GPU warp scheduling and parallel radix sorting algorithms outperform single-threaded CPU routines at scale.
-- **Empirical System Benchmarking:** Designing objective benchmarks that include all real-world overheads rather than theoretical best-case numbers.
-
----
-
-## Repository Structure
+## Repository structure
 
 ```text
 sorting-algorithm-cuda/
-├── .gitignore             # Git ignore configuration
-├── CMakeLists.txt         # Cross-platform CMake build configuration
-├── README.md              # Project documentation and performance guide
-├── requirements.txt       # Python dependencies for plotting and analysis
-├── src/
-│   └── sorting_algorithm.cu # CUDA C++ source file (CPU vs GPU sort benchmark)
-├── scripts/
-│   └── plot_results.py      # Python script to run sweep benchmarks & generate charts
-└── assets/
-    └── benchmark_chart.png  # Generated performance comparison chart
+├── src/sorting_algorithm.cu      # CPU/GPU implementations + benchmark harness
+├── scripts/plot_results.py       # Measured sweep, CSV export, chart
+├── assets/
+│   ├── benchmark_chart.png       # Generated from measured data
+│   └── benchmark_results.csv
+├── CMakeLists.txt
+└── requirements.txt              # Plotting dependencies only
 ```
 
----
+## Build and run
 
-## Getting Started
-
-### Prerequisites
-
-Ensure you have the following installed on your host machine:
-
-- **NVIDIA GPU** (Compute Capability 3.0 or higher)
-- **CUDA Toolkit** (v11.0 or higher)
-- **NVCC Compiler**
-- **C++17 Compatible Host Compiler** (GCC, Clang, or MSVC)
-- **CMake** (v3.18 or higher, optional for CMake build)
-
-### Installation & Setup
-
-1. **Clone Repository:**
-   ```bash
-   git clone https://github.com/username/sorting-algorithm-cuda.git
-   cd sorting-algorithm-cuda
-   ```
-
-2. **Compile Application:**
-
-   *Option A: Direct NVCC compilation*
-   ```bash
-   nvcc src/sorting_algorithm.cu -o sort_app -O3
-   ```
-
-   *Option B: CMake build*
-   ```bash
-   mkdir build && cd build
-   cmake ..
-   cmake --build . --config Release
-   ```
-
-3. **Run Benchmark:**
-   ```bash
-   ./sort_app 1000000
-   ```
-
-4. **Generate Benchmark Charts (Optional):**
-   ```bash
-   pip install -r requirements.txt
-   python scripts/plot_results.py
-   ```
-
----
-
-## Testing
-
-### Automated Correctness Check
-
-The application built-in verification compares the sorted CPU host vector with the sorted GPU host vector using `std::equal`:
+Requirements: NVIDIA GPU, CUDA Toolkit (Thrust ships with it), CMake ≥ 3.18, a C++17 compiler.
 
 ```bash
-./sort_app
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build -j
+
+./build/sort_app 1000000                 # human-readable
+./build/sort_app 5000000 --iters 5       # custom iteration count
+./build/sort_app 1000000 --csv           # CSV row for scripting
 ```
 
-Expected output verification log:
+Output example:
 
 ```text
-CPU sort time: 0.35 s
-GPU sort time: 0.12 s
-Sorting results match? Yes
+GPU vs CPU Sorting Benchmark (N = 1000000)
+ median of 3 runs, CUDA pre-warmed
+[+] CPU sort time: 29.967 ms
+[+] GPU sort time: 1.145 ms (incl. H2D/D2H)
+[+] Speedup (CPU / GPU): 26.17x
+[+] Sorting results match? Yes
 ```
 
----
+## Reproducing the chart
 
-## Future Improvements
+```bash
+pip install -r requirements.txt
+python scripts/plot_results.py
+```
 
-- [ ] **Custom CUDA Kernels:** Implement raw CUDA Radix Sort and Bitonic Sort kernels to evaluate custom thread block tuning vs. Thrust primitives.
-- [ ] **Asynchronous Memory Transfers:** Utilize `cudaMemcpyAsync` with pinned host memory (`cudaHostAlloc`) to overlap compute and PCIe transfer.
-- [ ] **Multi-GPU Support:** Extend dataset partitioning across multiple GPUs using CUDA Streams and OpenMP.
-- [ ] **Automated Benchmark Suite:** Integrate Google Benchmark framework to automate sweep tests across $10^2$ to $10^8$ elements with dynamic plotting.
+The script refuses to plot if the binary is missing or any run fails verification — there is no synthetic fallback dataset.
 
----
+## Limitations
+
+- CPU baseline is single-threaded by design; a parallel `std::sort`/`__gnu_parallel` or a tuned radix sort would narrow the gap.
+- Inputs are uniformly random `float` values in [0, 1000], which is favourable to radix-based GPU sorting and not representative of all distributions.
+- Transfer cost depends on PCIe generation and pinned vs. pageable memory; Thrust uses pageable host vectors here, so the measured H2D/D2H is not the best case.
+- Timings are specific to this laptop GPU and driver; only the shape of the crossover is portable.
+- No profiler counters (occupancy, memory throughput) are collected.
+
+## Tech stack
+
+`C++17` · `CUDA` · `Thrust` · `CMake` · `Python / Matplotlib` (analysis only)
 
 ## Author
 
-**Amir Khoshdel**
-
-### Interests
-
-- High-Performance Computing (HPC)
-- GPU Acceleration & CUDA Development
-- Parallel Algorithms & System Architecture
-
-### Contact
-
-- **GitHub:** [amir-khoshdel-louyeh](https://github.com/amir-khoshdel-louyeh)
-- **LinkedIn:** [Amir Khoshdel](https://linkedin.com/in/amirkhoshdel)
-- **Email:** amirkhoshdel@example.com
+**Amir Khoshdel Louyeh**
+[GitHub](https://github.com/amir-khoshdel-louyeh) · [LinkedIn](https://www.linkedin.com/in/amir-khoshdel-louyeh)
